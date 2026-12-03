@@ -1,0 +1,17 @@
+[Unit]
+Description=Conciliador Payway PLUSMAR - resumen diario por mail
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=conciliador
+Group=conciliador
+WorkingDirectory=/opt/conciliador-plusmar/backend
+ExecStart=/opt/conciliador-plusmar/venv/bin/python -m app.alertas
+TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/conciliador-plusmar/data
+Nice=15

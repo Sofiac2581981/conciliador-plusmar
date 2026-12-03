@@ -1,0 +1,4 @@
+fastapi==0.115.0
+uvicorn==0.30.6
+PyMySQL==1.1.1
+PyJWT==2.9.0

@@ -1,0 +1,16 @@
+[Unit]
+Description=Conciliador Payway PLUSMAR - sincronizacion nocturna (180 dias, tramos de 30)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=conciliador
+Group=conciliador
+WorkingDirectory=/opt/conciliador-plusmar/backend
+ExecStart=/opt/conciliador-plusmar/venv/bin/python -m app.sync
+TimeoutStartSec=3600
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/conciliador-plusmar/data

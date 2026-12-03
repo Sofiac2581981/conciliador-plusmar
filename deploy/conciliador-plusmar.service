@@ -1,0 +1,19 @@
+[Unit]
+Description=Conciliador Payway PLUSMAR (FastAPI)
+After=network.target
+
+[Service]
+User=conciliador
+Group=conciliador
+WorkingDirectory=/opt/conciliador-plusmar/backend
+ExecStart=/opt/conciliador-plusmar/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 5070 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/conciliador-plusmar/data
+
+[Install]
+WantedBy=multi-user.target

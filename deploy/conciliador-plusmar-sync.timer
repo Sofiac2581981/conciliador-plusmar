@@ -1,0 +1,10 @@
+[Unit]
+Description=Conciliador Payway PLUSMAR - todas las noches a las 04:00
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

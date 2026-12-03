@@ -1,0 +1,10 @@
+[Unit]
+Description=Conciliador Payway PLUSMAR - revisa a las 08:35 y 21:05 si corresponde mandar el informe mensual
+
+[Timer]
+OnCalendar=*-*-* 08:35:00
+OnCalendar=*-*-* 21:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

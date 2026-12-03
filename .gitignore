@@ -1,0 +1,17 @@
+# --- secretos (nunca al repo) ---
+.env
+*.env
+!.env.example
+
+# --- entornos y compilados ---
+venv/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+
+# --- datos, bases, backups y logs (viven solo en el servidor) ---
+data/
+*.db
+*.sqlite*
+*.log

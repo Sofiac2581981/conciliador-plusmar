@@ -1,0 +1,9 @@
+[Unit]
+Description=Conciliador Payway PLUSMAR - actualizacion rapida cada 2 horas de 8 a 20
+
+[Timer]
+OnCalendar=*-*-* 08,10,12,14,16,18,20:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target
