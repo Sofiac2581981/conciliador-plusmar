@@ -9,6 +9,8 @@ name: Pase a PRODUCCION (conciliador PLUSMAR)
 # al servidor.
 #
 # NO toca: el .env, la base (data/), el venv, los timers ni la instancia de VoyenBus.
+# La base se respalda solo cuando el pase cambia el backend, comprimida, y se conservan
+# los ultimos 3 respaldos.
 # Reinicia solo el servicio conciliador-plusmar.
 #
 # Ante la minima falla:
@@ -52,6 +54,7 @@ jobs:
             SVC=conciliador-plusmar
             URL=https://conciliador-plusmar.zyrasite.com
             BASE=$P/data/conciliador.db
+            CONSERVAR=3   # cuantos respaldos de la base hechos por el pase se conservan
             no() { echo "NO SE PASO: $1"; echo "Produccion no se toco."; exit 1; }
             echo "== PASE A PRODUCCION DEL CONCILIADOR PLUSMAR: $P | $URL =="
 
@@ -93,9 +96,29 @@ jobs:
             # ---------- BACKUPS ----------
             TS=$(date +%Y%m%d-%H%M%S)
             tar czf /root/backups/rollback-conciliador-plusmar-$TS.tar.gz -C $P --exclude=./venv --exclude=./data --exclude=./.env --exclude=./.git --exclude=__pycache__ --exclude=node_modules .
-            sqlite3 $BASE ".backup '/root/backups/conciliador-plusmar.db.$TS.bak'"
             echo "Backup del codigo: /root/backups/rollback-conciliador-plusmar-$TS.tar.gz"
-            echo "Backup de la base: /root/backups/conciliador-plusmar.db.$TS.bak ($(du -h /root/backups/conciliador-plusmar.db.$TS.bak | cut -f1))"
+
+            # La base se respalda SOLO si el pase cambia algo del backend: es lo unico que puede
+            # tocarla al arrancar. Un pase que cambia solo la web o la documentacion no la toca.
+            # Va comprimida. (Ademas el conciliador hace su propio backup diario en data/backups.)
+            BASEBAK=ninguno
+            if echo "$CAMBIADOS" | grep -q '^backend/'; then
+              sqlite3 $BASE ".backup '/root/backups/conciliador-plusmar.db.$TS.bak'"
+              gzip /root/backups/conciliador-plusmar.db.$TS.bak
+              BASEBAK=/root/backups/conciliador-plusmar.db.$TS.bak.gz
+              echo "Backup de la base: $BASEBAK ($(du -h $BASEBAK | cut -f1))"
+            else
+              echo "Backup de la base: no se hace, este pase no cambia el backend."
+            fi
+
+            # Se conservan los ultimos $CONSERVAR respaldos de base hechos por el pase; los mas
+            # viejos se borran. Solo toca archivos conciliador-plusmar.db.FECHA.bak y .bak.gz.
+            VIEJOS=$(ls -1t /root/backups/conciliador-plusmar.db.*.bak /root/backups/conciliador-plusmar.db.*.bak.gz 2>/dev/null | tail -n +$((CONSERVAR+1)))
+            if [ -n "$VIEJOS" ]; then
+              echo "Respaldos de base viejos que se borran (quedan los ultimos $CONSERVAR):"
+              echo "$VIEJOS"
+              rm -f $VIEJOS
+            fi
 
             # ---------- ACTUALIZAR ----------
             git merge --ff-only -q origin/main
@@ -185,7 +208,7 @@ jobs:
             echo "LINEAS CON 'error' EN EL LOG DESDE EL REINICIO (informativo): $(journalctl -u $SVC --since "$INICIO" --no-pager | grep -ci 'error' || true)"
 
             mkdir -p /root/deploy-estado
-            echo "$V $(date '+%Y-%m-%d %H:%M:%S') anterior=$ANTES rollback=/root/backups/rollback-conciliador-plusmar-$TS.tar.gz base=/root/backups/conciliador-plusmar.db.$TS.bak" > /root/deploy-estado/conciliador-plusmar.version
+            echo "$V $(date '+%Y-%m-%d %H:%M:%S') anterior=$ANTES rollback=/root/backups/rollback-conciliador-plusmar-$TS.tar.gz base=$BASEBAK" > /root/deploy-estado/conciliador-plusmar.version
             echo "== PASE A PRODUCCION DEL CONCILIADOR PLUSMAR OK $(date) | version $V | PRODUCCION = GITHUB: SI =="
             echo "Falta, a mano: mirar en pantalla lo que se cambio (Ctrl + F5)."
             echo "Para volver atras: Actions -> Restaurar PRODUCCION (conciliador PLUSMAR)."

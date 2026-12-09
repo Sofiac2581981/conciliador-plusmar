@@ -1,5 +1,9 @@
 # Changelog · Conciliador Payway PLUSMAR
 
+## v57 · 09/12/2026
+- Pase a produccion: la base se respalda solo cuando cambia backend/, comprimida (.bak.gz), y se conservan los ultimos 3 respaldos de base hechos por el pase.
+- Sin cambios en el codigo del conciliador.
+
 ## v56 · 09/12/2026
 - Documentacion del deploy por git en README.md. Primer pase a produccion hecho por boton.
 

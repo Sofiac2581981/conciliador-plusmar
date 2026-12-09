@@ -71,6 +71,15 @@ Crear usuario: cd backend && ../venv/bin/python -m app.cli crear-usuario <usuari
   período y guarda el resultado, aviso **"Hay cambios desde la última conciliación"** e **historial**. Comentarios
   atados al boleto. Tablas `comm_*` (las `cmd_*` de la v40 quedan sin uso).
 
+## v57 (09/12/2026)
+Solo cambia el flujo del pase (`.github/workflows/pase-prod.yml`); el conciliador no cambia.
+- El pase respalda la base **solo cuando cambia algo de `backend/`** (antes la copiaba entera, 229 MB, en cada pase).
+- El respaldo va comprimido: `/root/backups/conciliador-plusmar.db.FECHA.bak.gz`.
+- Se conservan los **últimos 3** respaldos de base hechos por el pase; los más viejos se borran solos.
+  El número está arriba del flujo (`CONSERVAR=3`).
+- No cambia el backup del código (`rollback-conciliador-plusmar-FECHA.tar.gz`), ni el backup diario propio
+  del conciliador en `data/backups`.
+
 ## v56 (09/12/2026)
 Solo documentación (este apartado y CHANGELOG.md). Es además el primer pase hecho por botón, para probar el circuito.
 
@@ -83,7 +92,7 @@ No cambia ninguna línea del conciliador. Desde esta versión PLUSMAR **no se ac
   compilar `frontend/src`). No entra al servidor.
 - **Pase a producción**: Actions → *Pase a PRODUCCION (conciliador PLUSMAR)* → escribir `PASAR`. Repite la verificación,
   frena si hay archivos tocados a mano o una sincronización corriendo, hace backup del código y de la base
-  (`/root/backups/rollback-conciliador-plusmar-FECHA.tar.gz` y `conciliador-plusmar.db.FECHA.bak`), actualiza, reinicia
+  (`/root/backups/rollback-conciliador-plusmar-FECHA.tar.gz` y `conciliador-plusmar.db.FECHA.bak`; ver v57), actualiza, reinicia
   solo `conciliador-plusmar` y controla: web 200, `/api/marca` = PLUSMAR, `/api/kpis` sin sesión 401, la web servida
   igual a la del repo, los 4 timers programados y 0 errores de Python en el arranque. Si falla uno, vuelve sola a la
   versión anterior. Deja anotado el pase en `/root/deploy-estado/conciliador-plusmar.version`.
