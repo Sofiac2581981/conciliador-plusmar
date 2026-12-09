@@ -1,0 +1,56 @@
+name: Verificar (conciliador PLUSMAR)
+
+# Corre solo en cada push a main, y tambien lo llama el pase a produccion antes de tocar nada.
+# NO entra al servidor: todo pasa en GitHub.
+#
+# Controla:
+#   1. Que compilen todos los .py del backend.
+#   2. Que la web compilada que esta en el repo (frontend/dist) sea EXACTAMENTE la que sale
+#      de compilar el codigo del repo (frontend/src). Si alguien cambia el codigo y no sube
+#      la web compilada que corresponde, o al reves, esto da rojo y no hay pase.
+#   3. Que el index.html de la web apunte a archivos que existen.
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 1. Compilan los .py del backend
+        run: |
+          python3 -m py_compile backend/app/*.py
+          echo "COMPILA: $(ls backend/app/*.py | wc -l) archivos .py"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 2. La web compilada del repo corresponde al codigo del repo
+        run: |
+          set -e
+          [ -f frontend/dist/index.html ] || { echo "FRENO: falta frontend/dist/index.html en el repo"; exit 1; }
+          cd frontend
+          npm ci --silent
+          npm run build -- --outDir /tmp/dist-verificacion --emptyOutDir > /tmp/build.log 2>&1 || { cat /tmp/build.log; echo "FRENO: el codigo de la web no compila"; exit 1; }
+          tail -3 /tmp/build.log
+          if diff -rq dist /tmp/dist-verificacion; then
+            echo "WEB COMPILADA: IGUAL a la que sale del codigo ($(find dist -type f | wc -l) archivos)"
+          else
+            echo "FRENO: frontend/dist NO corresponde a frontend/src. Hay que subir la web compilada de este codigo."
+            exit 1
+          fi
+
+      - name: 3. El index.html apunta a archivos que existen
+        run: |
+          set -e
+          cd frontend/dist
+          for f in $(grep -oE 'assets/[A-Za-z0-9_.-]+\.(js|css)' index.html | sort -u); do
+            [ -f "$f" ] || { echo "FRENO: index.html pide $f y no esta"; exit 1; }
+            echo "  OK $f  $(md5sum "$f" | cut -c1-32)"
+          done
+          echo "== VERIFICACION OK | version ${GITHUB_SHA::7} =="

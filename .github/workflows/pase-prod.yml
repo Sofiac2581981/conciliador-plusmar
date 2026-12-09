@@ -1,0 +1,191 @@
+name: Pase a PRODUCCION (conciliador PLUSMAR)
+
+# NUNCA corre solo. Se dispara a mano: Actions -> "Pase a PRODUCCION (conciliador PLUSMAR)" ->
+# Run workflow -> escribir PASAR.
+#
+# El conciliador no tiene ambiente de test: hay una sola instancia y es produccion
+# (/opt/conciliador-plusmar, puerto 5070, https://conciliador-plusmar.zyrasite.com).
+# Por eso primero se corre la verificacion completa en GitHub y recien si da verde se entra
+# al servidor.
+#
+# NO toca: el .env, la base (data/), el venv, los timers ni la instancia de VoyenBus.
+# Reinicia solo el servicio conciliador-plusmar.
+#
+# Ante la minima falla:
+#   - antes de actualizar   -> "NO SE PASO", produccion no se toco.
+#   - despues de actualizar -> produccion se RESTAURA sola a la version anterior.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: 'Escribi PASAR para confirmar el pase a produccion'
+        required: true
+        default: ''
+
+concurrency:
+  group: pase-prod-conciliador-plusmar
+  cancel-in-progress: false
+
+jobs:
+  verificar:
+    uses: ./.github/workflows/verificar.yml
+
+  pase-prod:
+    needs: verificar
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pase a PRODUCCION por SSH
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          CONFIRMAR: ${{ github.event.inputs.confirmar }}
+          VERIFICADA: ${{ github.sha }}
+        with:
+          host: 144.202.52.77
+          username: root
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          command_timeout: 10m
+          envs: CONFIRMAR,VERIFICADA
+          script: |
+            set -e
+            P=/opt/conciliador-plusmar
+            SVC=conciliador-plusmar
+            URL=https://conciliador-plusmar.zyrasite.com
+            BASE=$P/data/conciliador.db
+            no() { echo "NO SE PASO: $1"; echo "Produccion no se toco."; exit 1; }
+            echo "== PASE A PRODUCCION DEL CONCILIADOR PLUSMAR: $P | $URL =="
+
+            # ---------- CONTROLES ANTES DE TOCAR NADA ----------
+            [ "$(hostname)" = "zyra-server" ] || no "servidor equivocado ($(hostname))"
+            [ "$CONFIRMAR" = "PASAR" ] || no "no se escribio PASAR en la confirmacion"
+            cd $P
+
+            # 1. Nadie toco archivos a mano (ni modificados ni sueltos nuevos).
+            #    No cuentan (estan fuera de git): .env, data/, venv/, __pycache__/, node_modules/, *.log.
+            CAMBIOS=$(git status --porcelain)
+            [ -z "$CAMBIOS" ] || no "hay archivos tocados o subidos a mano en produccion: $CAMBIOS"
+
+            # 2. La version que se pasa es EXACTAMENTE la que GitHub acaba de verificar.
+            ANTES=$(git rev-parse --short HEAD)
+            git fetch -q origin
+            NUEVA=$(git rev-parse origin/main)
+            [ "$NUEVA" = "$VERIFICADA" ] || no "GitHub tiene una version (${NUEVA:0:7}) distinta de la verificada (${VERIFICADA:0:7}): repetir el pase"
+            [ "$(git rev-parse HEAD)" != "$NUEVA" ] || no "produccion ya esta en la ultima version ($ANTES): no hay nada que pasar"
+            git merge-base --is-ancestor HEAD origin/main || no "la version de GitHub no es continuacion de la de produccion (historial reescrito o produccion restaurada): corregir en git"
+            echo "Version: $ANTES -> ${NUEVA:0:7}"
+            git --no-pager diff --stat HEAD origin/main
+            CAMBIADOS=$(git diff --name-only HEAD origin/main)
+
+            # 3. Lo que el pase no hace solo.
+            if echo "$CAMBIADOS" | grep -qx 'backend/requirements.txt'; then no "cambio backend/requirements.txt: instalar a mano en el venv y repetir"; fi
+            if echo "$CAMBIADOS" | grep -q '^deploy/'; then echo "AVISO: cambio algo en deploy/ (servicios, timers o nginx). El pase NO los instala: se copian a mano."; fi
+            if echo "$CAMBIADOS" | grep -q '^sql/'; then echo "AVISO: cambio algo en sql/. Los SP NO se crean solos: se corren a mano en DBeaver."; fi
+
+            # 4. No hay una sincronizacion corriendo (timer o boton "Sincronizar ahora").
+            if [ -f $P/data/sync.lock ]; then
+              flock -n $P/data/sync.lock true || no "hay una sincronizacion corriendo: repetir el pase en unos minutos"
+            fi
+            for T in sync rapida informe alertas; do
+              E=$(systemctl is-active $SVC-$T.service || true)
+              if [ "$E" = "active" ] || [ "$E" = "activating" ]; then no "esta corriendo $SVC-$T: repetir el pase en unos minutos"; fi
+            done
+
+            # ---------- BACKUPS ----------
+            TS=$(date +%Y%m%d-%H%M%S)
+            tar czf /root/backups/rollback-conciliador-plusmar-$TS.tar.gz -C $P --exclude=./venv --exclude=./data --exclude=./.env --exclude=./.git --exclude=__pycache__ --exclude=node_modules .
+            sqlite3 $BASE ".backup '/root/backups/conciliador-plusmar.db.$TS.bak'"
+            echo "Backup del codigo: /root/backups/rollback-conciliador-plusmar-$TS.tar.gz"
+            echo "Backup de la base: /root/backups/conciliador-plusmar.db.$TS.bak ($(du -h /root/backups/conciliador-plusmar.db.$TS.bak | cut -f1))"
+
+            # ---------- ACTUALIZAR ----------
+            git merge --ff-only -q origin/main
+            V=$(git rev-parse --short HEAD)
+
+            # Si no compila: vuelve atras SIN reiniciar (el servicio sigue con lo anterior en memoria).
+            PYS=$(echo "$CAMBIADOS" | grep '\.py$' || true)
+            if [ -n "$PYS" ]; then
+              EXISTEN=""
+              for F in $PYS; do [ -f "$F" ] && EXISTEN="$EXISTEN $F"; done
+              if [ -n "$EXISTEN" ] && ! $P/venv/bin/python -m py_compile $EXISTEN; then
+                git reset -q --keep $ANTES
+                echo "FRENO: hay .py que no compilan. Se volvio a $ANTES. El servicio NO se reinicio."
+                exit 1
+              fi
+              echo "COMPILA"
+            fi
+
+            # Desde aca produccion corre con lo nuevo. Si CUALQUIER control falla se restaura sola.
+            # (No deshace cambios en la base: si el arranque agrego tablas o columnas, quedan;
+            #  el backup de la base esta arriba.)
+            restaurar() {
+              echo "FRENO: fallo un control despues de actualizar. Se restaura la version anterior ($ANTES)."
+              git reset -q --keep $ANTES
+              systemctl restart $SVC
+              sleep 5
+              echo "RESTAURADO: $SVC $(systemctl is-active $SVC) | version $(git rev-parse --short HEAD) | pagina $(curl -s -o /dev/null -w '%{http_code}' $URL/) | API sin sesion $(curl -s -o /dev/null -w '%{http_code}' $URL/api/kpis)"
+              echo "== PASE RECHAZADO: produccion quedo como estaba antes. =="
+              exit 1
+            }
+            INICIO=$(date '+%Y-%m-%d %H:%M:%S')
+            set +e
+            (
+              set -e
+              # 5. Reiniciar SOLO el conciliador de PLUSMAR.
+              systemctl restart $SVC
+              sleep 5
+              systemctl is-active $SVC
+
+              # 6. La web abre, es la instancia de PLUSMAR y la API sigue cerrada sin sesion.
+              COD=$(curl -s -o /dev/null -w '%{http_code}' $URL/)
+              echo "  $URL/ -> $COD (tiene que dar 200)"
+              [ "$COD" = "200" ]
+              MARCA=$(curl -s $URL/api/marca)
+              echo "  /api/marca -> $MARCA (tiene que decir PLUSMAR)"
+              echo "$MARCA" | grep -q '"PLUSMAR"'
+              COD=$(curl -s -o /dev/null -w '%{http_code}' $URL/api/kpis)
+              echo "  /api/kpis sin sesion -> $COD (tiene que dar 401)"
+              [ "$COD" = "401" ]
+
+              # 7. La URL sirve exactamente la web compilada del repo.
+              HTML=$(curl -s $URL/)
+              for F in $(echo "$HTML" | grep -oE 'assets/[A-Za-z0-9_.-]+\.(js|css)' | sort -u); do
+                SERVIDO=$(curl -s $URL/$F | md5sum | cut -c1-32)
+                REPO=$(md5sum $P/frontend/dist/$F | cut -c1-32)
+                echo "  $F servido $SERVIDO | repo $REPO"
+                [ "$SERVIDO" = "$REPO" ]
+              done
+              [ "$(curl -s $URL/ | md5sum | cut -c1-32)" = "$(md5sum < $P/frontend/dist/index.html | cut -c1-32)" ]
+              echo "WEB SERVIDA = WEB DEL REPO"
+
+              # 8. Produccion quedo igual a GitHub, sin nada suelto.
+              [ "$(git rev-parse HEAD)" = "$VERIFICADA" ]
+              [ -z "$(git status --porcelain)" ]
+              echo "PRODUCCION = GITHUB: version $V"
+
+              # 9. Los 4 timers siguen programados y la instancia de VoyenBus y el bot siguen activos.
+              for T in sync rapida informe alertas; do
+                [ "$(systemctl is-enabled $SVC-$T.timer)" = "enabled" ]
+                [ "$(systemctl is-active $SVC-$T.timer)" = "active" ]
+              done
+              echo "TIMERS: los 4 programados"
+              OTROS=$(systemctl is-active conciliador-unibus bot-unibus bot-unibus-prod | paste -sd' ')
+              echo "OTROS SERVICIOS (conciliador-unibus, bot test, bot prod): $OTROS"
+              [ "$OTROS" = "active active active" ]
+
+              # 10. El arranque no tiro ningun error de Python.
+              TB=$(journalctl -u $SVC --since "$INICIO" --no-pager | grep -c 'Traceback' || true)
+              echo "ERRORES DE PYTHON EN EL ARRANQUE: $TB"
+              [ "$TB" = "0" ]
+            )
+            RC=$?
+            set -e
+            [ "$RC" -eq 0 ] || restaurar
+
+            # Informativo (no frena): otras lineas con la palabra error en el log desde el reinicio.
+            echo "LINEAS CON 'error' EN EL LOG DESDE EL REINICIO (informativo): $(journalctl -u $SVC --since "$INICIO" --no-pager | grep -ci 'error' || true)"
+
+            mkdir -p /root/deploy-estado
+            echo "$V $(date '+%Y-%m-%d %H:%M:%S') anterior=$ANTES rollback=/root/backups/rollback-conciliador-plusmar-$TS.tar.gz base=/root/backups/conciliador-plusmar.db.$TS.bak" > /root/deploy-estado/conciliador-plusmar.version
+            echo "== PASE A PRODUCCION DEL CONCILIADOR PLUSMAR OK $(date) | version $V | PRODUCCION = GITHUB: SI =="
+            echo "Falta, a mano: mirar en pantalla lo que se cambio (Ctrl + F5)."
+            echo "Para volver atras: Actions -> Restaurar PRODUCCION (conciliador PLUSMAR)."

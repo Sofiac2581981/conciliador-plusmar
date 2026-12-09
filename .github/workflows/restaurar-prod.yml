@@ -1,0 +1,81 @@
+name: Restaurar PRODUCCION (conciliador PLUSMAR)
+
+# EMERGENCIA. Se dispara a mano: Actions -> "Restaurar PRODUCCION (conciliador PLUSMAR)" ->
+# Run workflow -> escribir RESTAURAR.
+#
+# Deja el codigo del conciliador de PLUSMAR como estaba ANTES del ultimo pase hecho.
+# NO toca: la base (data/), el .env, el venv, los timers ni la instancia de VoyenBus.
+# No deshace cambios en la base: para eso esta el backup que deja cada pase.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: 'Escribi RESTAURAR para volver produccion a antes del ultimo pase'
+        required: true
+        default: ''
+
+concurrency:
+  group: pase-prod-conciliador-plusmar
+  cancel-in-progress: false
+
+jobs:
+  restaurar-prod:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restaurar PRODUCCION por SSH
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          CONFIRMAR: ${{ github.event.inputs.confirmar }}
+        with:
+          host: 144.202.52.77
+          username: root
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          command_timeout: 10m
+          envs: CONFIRMAR
+          script: |
+            set -e
+            P=/opt/conciliador-plusmar
+            SVC=conciliador-plusmar
+            URL=https://conciliador-plusmar.zyrasite.com
+            no() { echo "NO SE RESTAURO: $1"; echo "Produccion no se toco."; exit 1; }
+            [ "$(hostname)" = "zyra-server" ] || no "servidor equivocado ($(hostname))"
+            [ "$CONFIRMAR" = "RESTAURAR" ] || no "no se escribio RESTAURAR"
+            cd $P
+
+            # La version a la que se vuelve es la anterior al ULTIMO PASE QUE QUEDO HECHO.
+            ANTERIOR=$(sed -n 's/.* anterior=\([0-9a-f]*\) .*/\1/p' /root/deploy-estado/conciliador-plusmar.version 2>/dev/null)
+            [ -n "$ANTERIOR" ] || no "no hay un pase hecho para deshacer (o ya se restauro)"
+            git cat-file -e "$ANTERIOR^{commit}" 2>/dev/null || no "no encuentro la version $ANTERIOR en el repo"
+            CAMBIOS=$(git status --porcelain)
+            [ -z "$CAMBIOS" ] || no "hay archivos tocados o subidos a mano en produccion: $CAMBIOS"
+            if [ -f $P/data/sync.lock ]; then
+              flock -n $P/data/sync.lock true || no "hay una sincronizacion corriendo: repetir en unos minutos"
+            fi
+            AHORA=$(git rev-parse --short HEAD)
+            echo "== RESTAURAR PRODUCCION DEL CONCILIADOR PLUSMAR: $AHORA -> $ANTERIOR =="
+
+            # 1. Guardar como esta ahora (asi la restauracion tambien se puede deshacer).
+            TS=$(date +%Y%m%d-%H%M%S)
+            tar czf /root/backups/antes-de-restaurar-conciliador-plusmar-$TS.tar.gz -C $P --exclude=./venv --exclude=./data --exclude=./.env --exclude=./.git --exclude=__pycache__ --exclude=node_modules .
+            echo "Estado actual guardado en: /root/backups/antes-de-restaurar-conciliador-plusmar-$TS.tar.gz (version $AHORA)"
+
+            # 2. Volver el codigo y la web compilada a la version anterior.
+            git reset -q --keep $ANTERIOR
+
+            # 3. Reiniciar y verificar.
+            systemctl restart $SVC
+            sleep 5
+            systemctl is-active $SVC
+            COD=$(curl -s -o /dev/null -w '%{http_code}' $URL/)
+            echo "  $URL/ -> $COD (tiene que dar 200)"
+            [ "$COD" = "200" ]
+            COD=$(curl -s -o /dev/null -w '%{http_code}' $URL/api/kpis)
+            echo "  /api/kpis sin sesion -> $COD (tiene que dar 401)"
+            [ "$COD" = "401" ]
+            [ "$(curl -s $URL/ | md5sum | cut -c1-32)" = "$(md5sum < $P/frontend/dist/index.html | cut -c1-32)" ]
+            echo "WEB SERVIDA = WEB DE LA VERSION $ANTERIOR"
+            echo "RESTAURADO $(date '+%Y-%m-%d %H:%M:%S') de=$AHORA a=$ANTERIOR" > /root/deploy-estado/conciliador-plusmar.version
+            echo "== CONCILIADOR PLUSMAR RESTAURADO $(date) | version $(git rev-parse --short HEAD) =="
+            echo "Ojo: produccion quedo en $ANTERIOR y GitHub sigue en una version mas nueva."
+            echo "Antes del proximo pase hay que deshacer el cambio en git (git revert) o corregirlo."

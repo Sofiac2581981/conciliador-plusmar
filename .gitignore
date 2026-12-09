@@ -4,9 +4,9 @@
 !.env.example
 
 # --- entornos y compilados ---
+# frontend/dist/ (la web compilada) SI va al repo desde la v55: es lo que se pasa a produccion.
 venv/
 frontend/node_modules/
-frontend/dist/
 __pycache__/
 *.pyc
 
