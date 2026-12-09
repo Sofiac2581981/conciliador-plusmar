@@ -71,6 +71,28 @@ Crear usuario: cd backend && ../venv/bin/python -m app.cli crear-usuario <usuari
   período y guarda el resultado, aviso **"Hay cambios desde la última conciliación"** e **historial**. Comentarios
   atados al boleto. Tablas `comm_*` (las `cmd_*` de la v40 quedan sin uso).
 
+## v56 (09/12/2026)
+Solo documentación (este apartado y CHANGELOG.md). Es además el primer pase hecho por botón, para probar el circuito.
+
+## v55 (09/12/2026) · Deploy por git
+No cambia ninguna línea del conciliador. Desde esta versión PLUSMAR **no se actualiza más con paquetes por FileZilla**:
+- `/opt/conciliador-plusmar` es una copia de git del repo `Sofiac2581981/conciliador-plusmar` (rama `main`).
+- `frontend/dist` (la web compilada) **va dentro del repo**: lo que se pasa a producción es byte a byte lo que se probó
+  y el servidor no compila nada. Si cambia `frontend/src` hay que subir también el `dist` que le corresponde.
+- **Push a `main`**: corre *Verificar* en GitHub (compilan los `.py`, y `frontend/dist` es exactamente lo que sale de
+  compilar `frontend/src`). No entra al servidor.
+- **Pase a producción**: Actions → *Pase a PRODUCCION (conciliador PLUSMAR)* → escribir `PASAR`. Repite la verificación,
+  frena si hay archivos tocados a mano o una sincronización corriendo, hace backup del código y de la base
+  (`/root/backups/rollback-conciliador-plusmar-FECHA.tar.gz` y `conciliador-plusmar.db.FECHA.bak`), actualiza, reinicia
+  solo `conciliador-plusmar` y controla: web 200, `/api/marca` = PLUSMAR, `/api/kpis` sin sesión 401, la web servida
+  igual a la del repo, los 4 timers programados y 0 errores de Python en el arranque. Si falla uno, vuelve sola a la
+  versión anterior. Deja anotado el pase en `/root/deploy-estado/conciliador-plusmar.version`.
+- **Restaurar**: Actions → *Restaurar PRODUCCION (conciliador PLUSMAR)* → escribir `RESTAURAR`. Vuelve el código y la web
+  al pase anterior. No deshace cambios en la base (para eso está el backup).
+- El pase **no** instala dependencias (`backend/requirements.txt`), **no** copia servicios, timers ni nginx (`deploy/`)
+  y **no** crea los SP (`sql/`): eso sigue siendo a mano. No toca `.env`, `data/`, `venv/` ni la instancia de VoyenBus.
+- No hay ambiente de test: la única instancia es producción. Por eso nada llega al servidor sin el botón.
+
 ## v54 (02/12/2026)
 sync.ajustes_stage, nueva regla 0) _payway_partido_por_tramo: la sincronización llama al SP en tramos de TRAMO_DIAS; si la
 fecha de Payway de una operación cae en un tramo y la de su venta en el siguiente, el tramo sin la venta devuelve un
